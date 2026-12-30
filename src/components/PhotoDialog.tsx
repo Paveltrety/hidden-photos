@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiError, type PrivateApi } from '@/lib/api';
 import { formatDay } from '@/lib/calendar';
+import { preparePhoto } from '@/lib/preparePhoto';
 import type { CalendarDay, Role } from '@/lib/types';
 import { Icon } from './Icon';
 
@@ -15,7 +16,7 @@ export function PhotoDialog({ api, day, role, onClose, onPhotoChanged }: { api: 
   const [loading, setLoading] = useState(day.hasPhoto);
   const [photoError, setPhotoError] = useState('');
   const [actionError, setActionError] = useState('');
-  const [busy, setBusy] = useState<'upload' | 'delete' | null>(null);
+  const [busy, setBusy] = useState<'prepare' | 'upload' | 'delete' | null>(null);
   const [progress, setProgress] = useState(0);
   const [revision, setRevision] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -59,13 +60,22 @@ export function PhotoDialog({ api, day, role, onClose, onPhotoChanged }: { api: 
     setActionError('');
     setConfirmDelete(false);
     if (!allowedTypes.includes(file.type)) { setActionError('Выберите JPEG, PNG или WebP. HEIC нужно предварительно конвертировать.'); return; }
-    if (file.size > maxBytes) { setActionError('Размер фото не должен превышать 10 МБ.'); return; }
     const controller = new AbortController();
     mutation.current = controller;
-    setBusy('upload');
+    setBusy('prepare');
     setProgress(0);
     try {
-      await api.uploadPhoto(day.date, file, (value) => { if (!controller.signal.aborted) setProgress(value); }, controller.signal);
+      let preparedFile: File;
+      try {
+        preparedFile = await preparePhoto(file);
+      } catch {
+        if (!controller.signal.aborted) setActionError('Не удалось обработать фотографию. Попробуйте выбрать другой файл.');
+        return;
+      }
+      if (controller.signal.aborted) return;
+      if (preparedFile.size > maxBytes) { setActionError('Размер обработанного фото превышает 10 МБ.'); return; }
+      setBusy('upload');
+      await api.uploadPhoto(day.date, preparedFile, (value) => { if (!controller.signal.aborted) setProgress(value); }, controller.signal);
       if (controller.signal.aborted) return;
       onPhotoChanged(true);
       setRevision((value) => value + 1);
@@ -101,12 +111,12 @@ export function PhotoDialog({ api, day, role, onClose, onPhotoChanged }: { api: 
           {loading ? <><span className="spinner" /><span>Загрузка фото…</span></> : photoError ? <><Icon name="image" /><p>{photoError}</p><button className="text-button" onClick={() => setRevision((value) => value + 1)}>Повторить</button></> : photoUrl ? (
             // Authentication is applied to the blob request, not to an image URL or Next.js image proxy.
             <img src={photoUrl} alt={`Фотография за ${formatDay(day.date)}`} draggable={false} onError={() => { setPhotoError('Не удалось показать фотографию.'); setPhotoUrl(null); }} />
-          ) : <><div className="empty-photo-icon"><Icon name="image" /></div><strong>Здесь пока нет фото</strong>{isEditor && <span>JPEG, PNG или WebP · до 10 МБ</span>}</>}
+          ) : <><div className="empty-photo-icon"><Icon name="image" /></div><strong>Здесь пока нет фото</strong>{isEditor && <span>JPEG, PNG или WebP · фото уменьшается автоматически</span>}</>}
         </div>
         {actionError && <p className="notice" role="alert">{actionError}</p>}
         {isEditor && <div className="dialog-actions">
           <input ref={fileInput} type="file" accept={allowedTypes.join(',')} hidden onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; void upload(file); }} />
-          <button className="button primary" disabled={!!busy} onClick={() => fileInput.current?.click()}><Icon name="upload" />{busy === 'upload' ? progress === 100 ? 'Сохраняем…' : `Загрузка ${progress}%` : hasPhoto ? 'Заменить фото' : 'Загрузить фото'}</button>
+          <button className="button primary" disabled={!!busy} onClick={() => fileInput.current?.click()}><Icon name="upload" />{busy === 'prepare' ? 'Обрабатываем фото…' : busy === 'upload' ? progress === 100 ? 'Сохраняем…' : `Загрузка ${progress}%` : hasPhoto ? 'Заменить фото' : 'Загрузить фото'}</button>
           {busy === 'upload' && <progress className="upload-progress" max={100} value={progress} aria-label="Загрузка фотографии" />}
           {hasPhoto && (confirmDelete ? <div className="delete-confirm"><p>Удалить фотографию за {formatDay(day.date)}?</p><div><button className="button secondary" onClick={() => setConfirmDelete(false)}>Отмена</button><button className="button danger" onClick={() => void remove()}>Удалить</button></div></div> : <button className="button danger-outline" disabled={!!busy} onClick={() => setConfirmDelete(true)}><Icon name="trash" />{busy === 'delete' ? 'Удаляем…' : 'Удалить фото'}</button>)}
         </div>}
